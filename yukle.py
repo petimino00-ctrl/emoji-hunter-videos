@@ -2,6 +2,8 @@
 Sonucu "yuklendi" ya da "belirsiz" olan bir video asla yeniden denenmez (çift paylaşım olmasın)."""
 import datetime, glob, json, os, re, sys, urllib.error, urllib.parse, urllib.request
 
+KANAL = "UCF_ilez5T7XlYn0tb-8eUyw"  # Emoji Hunter
+
 def gizli(ad):
     return os.environ.get(ad, "").strip()
 
@@ -84,7 +86,10 @@ def main():
             sorun |= s["durum"] != "yuklendi"
             sonuc[v["dosya"]] = s
             os.makedirs("sonuc", exist_ok=True)
-            json.dump(sonuc, open(cikti, "w"), ensure_ascii=False, indent=1)
+            with open(cikti, "w") as f:
+                json.dump(sonuc, f, ensure_ascii=False, indent=1)
+            if s["durum"] == "yuklendi" and s["kanal_id"] != KANAL:
+                sys.exit("DUR: video yanlış kanala yüklendi: " + str(s["kanal"]))
     sys.exit(1 if sorun else 0)
 
 if __name__ == "__main__":
