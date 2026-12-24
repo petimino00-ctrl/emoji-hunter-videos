@@ -1,0 +1,11 @@
+{
+ "calisiyor": true,
+ "kalan_saniye": null,
+ "alanlar": [
+  "access_token",
+  "expires_in",
+  "scope",
+  "token_type"
+ ],
+ "istemci_c15ag": true
+}
