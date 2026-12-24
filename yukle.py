@@ -1,0 +1,91 @@
+"""kuyruk/TARIH.json içindeki videoları YouTube'a yükler, sonucu sonuc/TARIH.json'a yazar.
+Sonucu "yuklendi" ya da "belirsiz" olan bir video asla yeniden denenmez (çift paylaşım olmasın)."""
+import datetime, glob, json, os, re, sys, urllib.error, urllib.parse, urllib.request
+
+def gizli(ad):
+    return os.environ.get(ad, "").strip()
+
+def hata_metni(e):
+    try:
+        d = json.loads(e.read().decode())
+        h = d.get("error")
+        if isinstance(h, dict):
+            return f"{e.code} {(h.get('errors') or [{}])[0].get('reason', '')}: {h.get('message', '')}"[:300]
+        return f"{e.code} {h}: {d.get('error_description', '')}"[:300]
+    except Exception:
+        return f"HTTP {e.code}"
+
+def erisim_anahtari():
+    eksik = [a for a in ("YT_CLIENT_ID", "YT_CLIENT_SECRET", "YT_REFRESH_TOKEN") if not gizli(a)]
+    if eksik:
+        raise RuntimeError("Eksik secret: " + ", ".join(eksik))
+    veri = urllib.parse.urlencode({
+        "client_id": gizli("YT_CLIENT_ID"), "client_secret": gizli("YT_CLIENT_SECRET"),
+        "refresh_token": gizli("YT_REFRESH_TOKEN"), "grant_type": "refresh_token"}).encode()
+    try:
+        with urllib.request.urlopen("https://oauth2.googleapis.com/token", veri, timeout=60) as r:
+            return json.load(r)["access_token"]
+    except urllib.error.HTTPError as e:
+        raise RuntimeError("Google izni alınamadı: " + hata_metni(e))
+
+def yukle(anahtar, v):
+    dosya = v["dosya"]
+    if not re.fullmatch(r"videos/[\w.-]+\.mp4", dosya) or not os.path.isfile(dosya):
+        return {"durum": "hata", "neden": "dosya bulunamadı: " + dosya}
+    icerik = open(dosya, "rb").read()
+    govde = json.dumps({
+        "snippet": {"title": v["baslik"], "description": v["aciklama"], "categoryId": "22"},
+        "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}}).encode()
+    istek = urllib.request.Request(
+        "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
+        govde, {"Authorization": "Bearer " + anahtar, "Content-Type": "application/json; charset=UTF-8",
+                "X-Upload-Content-Type": "video/mp4", "X-Upload-Content-Length": str(len(icerik))})
+    try:
+        with urllib.request.urlopen(istek, timeout=60) as r:
+            adres = r.headers["Location"]
+    except urllib.error.HTTPError as e:
+        return {"durum": "hata", "neden": hata_metni(e)}
+    except Exception as e:
+        return {"durum": "hata", "neden": type(e).__name__}
+    try:
+        istek = urllib.request.Request(adres, icerik, {"Content-Type": "video/mp4"}, method="PUT")
+        with urllib.request.urlopen(istek, timeout=300) as r:
+            d = json.load(r)
+    except urllib.error.HTTPError as e:
+        return {"durum": "hata" if e.code < 500 else "belirsiz", "neden": hata_metni(e)}
+    except Exception as e:
+        return {"durum": "belirsiz", "neden": type(e).__name__}
+    return {"durum": "yuklendi", "link": "https://www.youtube.com/watch?v=" + d["id"],
+            "gorunurluk": d["status"]["privacyStatus"], "kanal": d["snippet"].get("channelTitle"),
+            "kanal_id": d["snippet"].get("channelId")}
+
+def main():
+    bugun = datetime.datetime.now(datetime.timezone.utc).date()
+    anahtar, sorun = None, False
+    for yol in sorted(glob.glob("kuyruk/*.json")):
+        ad = os.path.basename(yol)
+        try:
+            gun = datetime.date.fromisoformat(ad[:-5])
+        except ValueError:
+            continue
+        if abs((bugun - gun).days) > 1:
+            continue
+        cikti = "sonuc/" + ad
+        sonuc = json.load(open(cikti)) if os.path.exists(cikti) else {}
+        for v in json.load(open(yol)):
+            if sonuc.get(v["dosya"], {}).get("durum") in ("yuklendi", "belirsiz"):
+                continue
+            try:
+                anahtar = anahtar or erisim_anahtari()
+                s = yukle(anahtar, v)
+            except Exception as e:
+                s = {"durum": "hata", "neden": str(e)[:300]}
+            print(v["dosya"], s)
+            sorun |= s["durum"] != "yuklendi"
+            sonuc[v["dosya"]] = s
+            os.makedirs("sonuc", exist_ok=True)
+            json.dump(sonuc, open(cikti, "w"), ensure_ascii=False, indent=1)
+    sys.exit(1 if sorun else 0)
+
+if __name__ == "__main__":
+    main()
