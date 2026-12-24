@@ -30,14 +30,52 @@ def erisim_anahtari():
     except urllib.error.HTTPError as e:
         raise RuntimeError("Google izni alınamadı: " + hata_metni(e))
 
+HAM = "https://raw.githubusercontent.com/petimino00-ctrl/emoji-hunter-videos/"
+
+def indir(v, alan):
+    """Uzun videolar geçmişi şişirmesin diye "uzun" dalında durur; oradan indirilir."""
+    adres = v.get(alan + "_adres")
+    if not adres:
+        return
+    if not adres.startswith(HAM):
+        raise RuntimeError("izin verilmeyen adres")
+    os.makedirs("videos", exist_ok=True)
+    urllib.request.urlretrieve(adres, v[alan])
+
+def kapak_koy(anahtar, video_id, yol):
+    try:
+        istek = urllib.request.Request(
+            "https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=" + video_id,
+            open(yol, "rb").read(), {"Authorization": "Bearer " + anahtar, "Content-Type": "image/jpeg"})
+        urllib.request.urlopen(istek, timeout=60).read()
+        return "tamam"
+    except urllib.error.HTTPError as e:
+        return hata_metni(e)
+    except Exception as e:
+        return type(e).__name__
+
+def durum_alani(v):
+    """"yayin" (ISO, saat dilimiyle) gelecekteyse video o saatte herkese açılır, değilse hemen."""
+    d = {"privacyStatus": "public", "selfDeclaredMadeForKids": False}
+    if v.get("yayin"):
+        an = datetime.datetime.fromisoformat(v["yayin"])
+        if an > datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=5):
+            d.update(privacyStatus="private", publishAt=an.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    return d
+
 def yukle(anahtar, v):
     dosya = v["dosya"]
+    try:
+        indir(v, "dosya")
+    except Exception as e:
+        return {"durum": "hata", "neden": "video indirilemedi: " + type(e).__name__}
     if not re.fullmatch(r"videos/[\w.-]+\.mp4", dosya) or not os.path.isfile(dosya):
         return {"durum": "hata", "neden": "dosya bulunamadı: " + dosya}
     icerik = open(dosya, "rb").read()
     govde = json.dumps({
-        "snippet": {"title": v["baslik"], "description": v["aciklama"], "categoryId": "22"},
-        "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}}).encode()
+        "snippet": {"title": v["baslik"], "description": v["aciklama"], "categoryId": v.get("kategori", "22"),
+                    "tags": v.get("etiketler", []), "defaultLanguage": "tr", "defaultAudioLanguage": "tr"},
+        "status": durum_alani(v)}).encode()
     istek = urllib.request.Request(
         "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
         govde, {"Authorization": "Bearer " + anahtar, "Content-Type": "application/json; charset=UTF-8",
@@ -51,13 +89,22 @@ def yukle(anahtar, v):
         return {"durum": "hata", "neden": type(e).__name__}
     try:
         istek = urllib.request.Request(adres, icerik, {"Content-Type": "video/mp4"}, method="PUT")
-        with urllib.request.urlopen(istek, timeout=300) as r:
+        with urllib.request.urlopen(istek, timeout=900) as r:
             d = json.load(r)
     except urllib.error.HTTPError as e:
         return {"durum": "hata" if e.code < 500 else "belirsiz", "neden": hata_metni(e)}
     except Exception as e:
         return {"durum": "belirsiz", "neden": type(e).__name__}
-    return {"durum": "yuklendi", "link": "https://www.youtube.com/watch?v=" + d["id"],
+    ek = {}
+    if d["status"].get("publishAt"):
+        ek["yayin"] = d["status"]["publishAt"]
+    if v.get("kapak"):
+        try:
+            indir(v, "kapak")
+            ek["kapak"] = kapak_koy(anahtar, d["id"], v["kapak"])
+        except Exception as e:
+            ek["kapak"] = type(e).__name__
+    return {**ek, "durum": "yuklendi", "link": "https://www.youtube.com/watch?v=" + d["id"],
             "gorunurluk": d["status"]["privacyStatus"], "kanal": d["snippet"].get("channelTitle"),
             "kanal_id": d["snippet"].get("channelId")}
 
