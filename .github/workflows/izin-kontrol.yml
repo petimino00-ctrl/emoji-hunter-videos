@@ -1,0 +1,43 @@
+name: YouTube izin kontrolü
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/izin-kontrol.yml']
+permissions:
+  contents: write
+jobs:
+  kontrol:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: İzni kontrol et (anahtarları yazdırmaz)
+        env:
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+        run: |
+          python3 - <<'P'
+          import json, os, urllib.error, urllib.parse, urllib.request
+          g = lambda a: os.environ[a].strip()
+          v = urllib.parse.urlencode({"client_id": g("YT_CLIENT_ID"), "client_secret": g("YT_CLIENT_SECRET"),
+              "refresh_token": g("YT_REFRESH_TOKEN"), "grant_type": "refresh_token"}).encode()
+          try:
+              d = json.load(urllib.request.urlopen("https://oauth2.googleapis.com/token", v, timeout=60))
+              s = {"calisiyor": True, "kalan_saniye": d.get("refresh_token_expires_in"),
+                   "alanlar": sorted(d), "istemci_c15ag": g("YT_CLIENT_ID").startswith("714068712489-c15ag")}
+          except urllib.error.HTTPError as e:
+              s = {"calisiyor": False, "hata": json.loads(e.read()).get("error")}
+          print(s)
+          os.makedirs("sonuc", exist_ok=True)
+          json.dump(s, open("sonuc/izin.json", "w"), indent=1)
+          P
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add sonuc/izin.json
+          git diff --cached --quiet && exit 0
+          git commit -m "İzin kontrolü" && git pull --rebase origin main && git push origin HEAD:main
